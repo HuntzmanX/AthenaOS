@@ -193,15 +193,24 @@ def _base_url(path):
     return ATHENA_API_BASE.rstrip("/") + path
 
 
+def _quote_query(value):
+    """Percent-encode UTF-8 query values without urllib.parse on MicroPython."""
+    safe = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    return "".join(
+        chr(byte) if byte in safe else "%%%02X" % byte
+        for byte in str(value).encode("utf-8")
+    )
+
+
 def _with_auth(url):
     separator = "&" if "?" in url else "?"
     return (
         url
         + separator
         + "device="
-        + ATHENA_DEVICE_ID
+        + _quote_query(ATHENA_DEVICE_ID)
         + "&token="
-        + ATHENA_API_TOKEN
+        + _quote_query(ATHENA_API_TOKEN)
     )
 
 
@@ -213,32 +222,77 @@ def _open_url(url):
         if not _is_dns_error(exc):
             raise
 
-        print("DNS lookup failed during request, retrying:", exc)
+        # Do not print request URLs or credentials.
+        print("DNS lookup failed during request, retrying")
         _wait_for_dns()
         return urequest.urlopen(url)
 
 
+def _check_response(response):
+    """urequest variants expose HTTP status under different attributes."""
+    status = getattr(response, "status_code", None)
+    if status is None:
+        status = getattr(response, "status", None)
+    if status is None:
+        return
+    try:
+        code = int(str(status).split()[0])
+    except (ValueError, TypeError, IndexError):
+        return
+    if code == 401 or code == 403:
+        raise RuntimeError("Athena mailbox authentication failed (HTTP %d); check secrets.py" % code)
+    if code < 200 or code >= 300:
+        raise RuntimeError("Athena mailbox returned HTTP %d" % code)
+
+
+def _validate_scene(scene):
+    # Some urequest builds return the JSON body even for HTTP errors.
+    # An error body must never be drawn or committed as a scene.
+    if not isinstance(scene, dict):
+        raise ValueError("Mailbox response is not a scene")
+    if "error" in scene:
+        error = str(scene["error"]).lower()
+        if "unauthor" in error or "authenticat" in error or "forbidden" in error:
+            raise RuntimeError("Athena mailbox authentication failed; check secrets.py")
+        raise RuntimeError("Mailbox returned an error instead of a scene")
+    revision = scene.get("revision")
+    if not isinstance(revision, str) or not revision.strip():
+        raise ValueError("Mailbox response has no valid revision")
+    kind = scene.get("type")
+    if kind not in ("text", "notice", "markdown", "agenda", "tasks", "image"):
+        raise ValueError("Mailbox response has unsupported scene type")
+    if kind == "image" and not scene.get("asset"):
+        raise ValueError("Mailbox image is missing an asset")
+    return scene
+
+
 def fetch_current():
     url = _with_auth(_base_url("/current"))
-    print("Checking Athena mailbox")
+    print("Checking Athena mailbox (device:", ATHENA_DEVICE_ID, ")")
 
     response = _open_url(url)
     try:
-        scene = ujson.load(response)
+        _check_response(response)
+        scene = _validate_scene(ujson.load(response))
     finally:
         response.close()
 
     gc.collect()
+    print("Mailbox revision:", scene["revision"], "type:", scene["type"])
     return scene
 
 
 def asset_url(asset):
-    if asset.startswith("http://") or asset.startswith("https://"):
+    # Never send the mailbox credential to an arbitrary external host.
+    base = ATHENA_API_BASE.rstrip("/")
+    if asset.startswith(base + "/assets/"):
         url = asset
-    elif asset.startswith("/"):
-        url = _base_url(asset)
+    elif asset.startswith("/assets/"):
+        url = base + asset
+    elif asset.startswith("assets/"):
+        url = base + "/" + asset
     else:
-        url = _base_url("/" + asset)
+        raise ValueError("Invalid Athena mailbox asset path")
     return _with_auth(url)
 
 
@@ -254,6 +308,7 @@ def download_asset(asset, destination, max_bytes=None):
     total = 0
 
     try:
+        _check_response(response)
         with open(destination, "wb") as handle:
             while True:
                 count = response.readinto(buffer)
