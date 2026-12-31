@@ -1,4 +1,4 @@
-# AthenaOS v0.4.1
+# AthenaOS v0.4.2
 
 AthenaOS turns a Pimoroni Inky Frame 7.3" into a quiet e-ink information, document and art surface.
 
@@ -20,6 +20,13 @@ Phone / Tasker / PC / Hermes / Mercury
               Athena
         Inky Frame 7.3" / Pico 2 W
 ```
+
+## v0.4.2: Mailbox authentication recovery
+
+- Percent-encode token and device query values for the legacy MicroPython HTTP client. This supports rotated tokens with URL-reserved characters.
+- Reject HTTP errors and error JSON before rendering/caching. Log authentication failures, revisions and scene types without printing the token.
+- Only request mailbox-hosted image assets, and reject failed HTTP downloads when the client exposes status.
+- Firmware-only patch: copy `device/networking.py` to the Pico filesystem and fully restart. Keep your existing `secrets.py` and configuration; optionally set `VERSION = "0.4.2"` in your local `config.py`.
 
 ## v0.4: PPF typography
 
